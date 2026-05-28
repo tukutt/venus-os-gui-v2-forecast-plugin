@@ -1,0 +1,16 @@
+.env
+.env.local
+
+# Build artifacts produced by gui-v2-plugin-compiler.py (run on the Cerbo, but
+# may end up here if you copy them back for inspection).
+VrmSolarForecast/gui-v2/
+VrmSolarForecast/*.json
+VrmSolarForecast/*.rcc
+VrmSolarForecast/*.qrc
+VrmSolarForecast/*.qm
+
+# Editor / OS noise
+.idea/
+.vscode/
+.DS_Store
+*.swp
