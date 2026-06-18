@@ -180,9 +180,13 @@ Rectangle {
 			root.irradianceSeries = Array.isArray(series) ? series : []
 			root.lastUpdate = Qt.formatDateTime(new Date(), "HH:mm:ss")
 			_rebuildDays()
-			if (root.statusMessage.indexOf("irradiance:") === 0) root.statusMessage = ""
 		}, function (err) {
-			root.statusMessage = "irradiance: " + err
+			// Irradiance is an optional overlay: if there is no SolarSense (or the
+			// meteo instance differs), VRM returns an error or empty data. Treat it
+			// as "no irradiance" — clear any stale overlay and stay silent so the
+			// status line keeps showing only forecast/actual issues.
+			root.irradianceSeries = []
+			_rebuildDays()
 		})
 	}
 
@@ -742,7 +746,9 @@ Rectangle {
 				id: yAxisRight
 				Layout.preferredWidth: 44
 				Layout.fillHeight: true
-				visible: chartRow.irrNiceMax > 0
+				// Only show the secondary axis when the selected day actually has an
+				// irradiance overlay (e.g. no SolarSense → never shown).
+				visible: root._currentIrrPeak() !== null
 
 				Label {
 					anchors.top: parent.top

@@ -3,9 +3,17 @@
 A [Venus OS GUIv2](https://github.com/victronenergy/gui-v2) plugin showing the
 solar production forecast on a Victron GX device (Cerbo / Ekrano).
 
-Data source: **Victron VRM** solar forecast (cloud) via the public HTTP API.
+Data sources: **Victron VRM** solar forecast (cloud) via the public HTTP API,
+plus — when present — live **solar irradiance** from a **Victron SolarSense 750**
+(meteorological sensor) overlaid on the same chart.
 
 ## Screenshots
+
+Today — forecast (green) + actual production (amber) bars, with the SolarSense
+750 irradiance overlaid: a blue min–max whisker per hour plus the average curve,
+read on the secondary W/m² axis (right):
+
+![Irradiance overlay](images/vrmsolarforecast_irradiance.png)
 
 Today — forecast (green) + actual production (amber) overlaid hour by hour:
 
@@ -160,6 +168,26 @@ must sit directly under `VrmSolarForecast/` — no subfolders.
 |---|---|---|
 | 7-day forecast | `GET /v2/installations/{id}/stats?type=forecast&interval=hours` | reads `records.solar_yield_forecast` (values in **Wh**) |
 | Actual production (yesterday + today) | `GET /v2/installations/{id}/stats?type=kwh&interval=hours` | reads `records.Pc` + `Pb` + `Pg` (PV→consumption / battery / grid). Values are in **kWh** — the panel up-converts to Wh internally to stay homogeneous with the forecast. |
+| Irradiance (SolarSense 750) | `GET /v2/installations/{id}/widgets/Graph?attributeCodes[]=msI&instance=<n>` | raw logged points (1–5 min cadence, **timestamps in seconds**) for `msI` (Solar Irradiance, W/m²). The panel buckets them into per-hour **min / max / average** for the overlay. |
+
+### SolarSense 750 irradiance overlay
+
+If a **Victron SolarSense 750** (a meteorological / irradiance sensor) is present
+on the installation, the panel overlays its irradiance on the energy chart for
+past days and today: a min–max whisker plus an average curve, on a secondary
+W/m² axis.
+
+The sensor's VE.Bus instance is hardcoded as `meteoInstance` in
+[`ForecastPanel.qml`](VrmSolarForecast/ForecastPanel.qml) (default `40`, matching
+the reference install). Discover yours with:
+
+```bash
+ssh root@<cerbo-host> 'dbus -y | grep meteo'
+```
+
+The overlay is **optional and self-disabling**: if there is no SolarSense (or the
+instance differs), the irradiance request simply returns nothing, the overlay and
+its right-hand axis stay hidden, and the forecast/production view is unaffected.
 
 ## Roadmap
 
