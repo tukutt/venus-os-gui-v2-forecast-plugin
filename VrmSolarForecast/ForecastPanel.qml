@@ -35,6 +35,20 @@ Rectangle {
 	property var forecastSeries: []
 	property var actualSeries: []
 
+	// --- Irradiance (SolarSense / Meteorological sensor) --------------------
+	// Top-level view: "energy" (forecast vs actual, per day) or "irradiance"
+	// (today's W/m² min/max/avg per hour from the SolarSense 750).
+	property string viewMode: "energy"
+	// VE.Bus instance of the meteorological sensor on this install. The token
+	// and installation id are deploy-specific anyway, so hardcoding the
+	// instance here is consistent; bump it if VRM ever renumbers the sensor.
+	readonly property int meteoInstance: 40
+	// Raw irradiance series ([ts_SECONDS, W/m²] pairs — note: seconds, unlike
+	// the forecast/kwh stats above which are in milliseconds).
+	property var irradianceSeries: []
+	// Per-hour buckets: 24 entries, each {min, max, avg} or null (no datum).
+	property var irradByHour: []
+
 	// Computed per-day buckets, rebuilt when raw series change.
 	property var days: []
 	// Default tab = today, not yesterday.
@@ -138,6 +152,96 @@ Rectangle {
 		}, function (err) {
 			root.statusMessage = "actual: " + err
 		})
+	}
+
+	function fetchIrradiance() {
+		if (!_hasCreds()) return   // fetchForecast already surfaces the issue
+		var start = _startOfTodayEpoch()
+		var now = Math.floor(Date.now() / 1000)
+		// widgets/Graph returns RAW logged points (1–5 min cadence) for a single
+		// attribute, from which we compute a true per-hour min/max/avg. msI =
+		// Solar Irradiance (idDataAttribute 536). attributeCodes[] is URL-encoded.
+		var url = "https://vrmapi.victronenergy.com/v2/installations/"
+				+ root.vrmInstallationId
+				+ "/widgets/Graph?attributeCodes%5B%5D=msI&instance=" + root.meteoInstance
+				+ "&start=" + start + "&end=" + now
+
+		_vrmGet(url, function (data) {
+			var rec = (data && data.records) || {}
+			var dataObj = rec.data || {}
+			// Key is the idDataAttribute (536 for msI). Fall back to the first
+			// array present in case VRM keys it differently.
+			var series = dataObj["536"]
+			if (!Array.isArray(series)) {
+				for (var k in dataObj) {
+					if (Array.isArray(dataObj[k])) { series = dataObj[k]; break }
+				}
+			}
+			root.irradianceSeries = Array.isArray(series) ? series : []
+			root.lastUpdate = Qt.formatDateTime(new Date(), "HH:mm:ss")
+			_rebuildIrradiance()
+			if (root.statusMessage.indexOf("irradiance:") === 0) root.statusMessage = ""
+		}, function (err) {
+			root.statusMessage = "irradiance: " + err
+		})
+	}
+
+	// Bucket the raw [ts_seconds, W/m²] series into 24 hourly {min,max,avg}.
+	function _rebuildIrradiance() {
+		var acc = []
+		for (var h = 0; h < 24; ++h) acc.push({ min: 0, max: 0, sum: 0, n: 0 })
+
+		for (var i = 0; i < root.irradianceSeries.length; ++i) {
+			var pt = root.irradianceSeries[i]
+			if (!Array.isArray(pt) || pt.length < 2) continue
+			var v = pt[1]
+			if (typeof v !== "number" || isNaN(v)) continue
+			// Timestamps are in SECONDS here (×1000 for the Date ctor).
+			var hr = new Date(pt[0] * 1000).getHours()
+			var b = acc[hr]
+			if (b.n === 0) { b.min = v; b.max = v }
+			else { if (v < b.min) b.min = v; if (v > b.max) b.max = v }
+			b.sum += v
+			b.n += 1
+		}
+
+		var out = []
+		for (h = 0; h < 24; ++h) {
+			var a = acc[h]
+			out.push(a.n > 0 ? { "min": a.min, "max": a.max, "avg": a.sum / a.n } : null)
+		}
+		root.irradByHour = out
+	}
+
+	// Peak hourly max across the day — used to scale the irradiance Y axis.
+	function _irrDayMax() {
+		var m = 0
+		for (var h = 0; h < root.irradByHour.length; ++h) {
+			var b = root.irradByHour[h]
+			if (b && b.max > m) m = b.max
+		}
+		return m
+	}
+
+	// Mean of the hourly averages over hours that have data (daylight).
+	function _irrDayAvg() {
+		var sum = 0, n = 0
+		for (var h = 0; h < root.irradByHour.length; ++h) {
+			var b = root.irradByHour[h]
+			if (b) { sum += b.avg; n += 1 }
+		}
+		return n > 0 ? sum / n : 0
+	}
+
+	// "Nice" upper bound for the irradiance axis: round up to the next 100 W/m².
+	function _niceMaxIrr(raw) {
+		if (raw <= 0) return 100
+		return Math.ceil(raw / 100) * 100
+	}
+
+	function _fmtIrr(v) {
+		if (v === null || v === undefined) return "—"
+		return Math.round(v) + " W/m²"
 	}
 
 	// =========================================================================
@@ -317,9 +421,10 @@ Rectangle {
 	// Lifecycle
 	// =========================================================================
 
-	Component.onCompleted: { fetchForecast(); fetchActual() }
+	Component.onCompleted: { fetchForecast(); fetchActual(); fetchIrradiance() }
 	Timer { interval: 30 * 60 * 1000; repeat: true; running: true; onTriggered: root.fetchForecast() }
 	Timer { interval:  5 * 60 * 1000; repeat: true; running: true; onTriggered: root.fetchActual() }
+	Timer { interval:  5 * 60 * 1000; repeat: true; running: true; onTriggered: root.fetchIrradiance() }
 
 	// =========================================================================
 	// UI
@@ -349,8 +454,42 @@ Rectangle {
 			}
 		}
 
+		// ----- View toggle: Energy / Irradiance -----------------------------
+		RowLayout {
+			Layout.fillWidth: true
+			spacing: 4
+			Repeater {
+				model: [
+					//% "Energy"
+					{ "mode": "energy",     "label": qsTrId("vrmsolarforecast_view_energy") },
+					//% "Irradiance"
+					{ "mode": "irradiance", "label": qsTrId("vrmsolarforecast_view_irradiance") }
+				]
+				delegate: Rectangle {
+					Layout.fillWidth: true
+					Layout.preferredHeight: 32
+					radius: 6
+					color: (root.viewMode === modelData.mode) ? "#33343c" : "#222227"
+					border.color: (root.viewMode === modelData.mode) ? "#85858c" : "#2c2c32"
+					border.width: 1
+					Label {
+						anchors.centerIn: parent
+						text: modelData.label
+						color: (root.viewMode === modelData.mode) ? "#ffffff" : "#85858c"
+						font.pixelSize: 13
+						font.bold: root.viewMode === modelData.mode
+					}
+					MouseArea {
+						anchors.fill: parent
+						onClicked: root.viewMode = modelData.mode
+					}
+				}
+			}
+		}
+
 		// ----- Day selector tabs --------------------------------------------
 		RowLayout {
+			visible: root.viewMode === "energy"
 			Layout.fillWidth: true
 			spacing: 4
 			Repeater {
@@ -382,6 +521,7 @@ Rectangle {
 		// ----- Chart --------------------------------------------------------
 		RowLayout {
 			id: chartRow
+			visible: root.viewMode === "energy"
 			Layout.fillWidth: true
 			Layout.fillHeight: true
 			spacing: 4
@@ -530,8 +670,211 @@ Rectangle {
 			}
 		}
 
+		// ----- Irradiance chart (today, W/m² min/max/avg per hour) ----------
+		RowLayout {
+			id: irrRow
+			visible: root.viewMode === "irradiance"
+			Layout.fillWidth: true
+			Layout.fillHeight: true
+			spacing: 4
+
+			property real niceMax: root._niceMaxIrr(root._irrDayMax())
+			property real plotBottomReserve: 20
+			property real plotTopReserve: 26
+
+			// Y axis: 5 gridline values (0 … niceMax).
+			Item {
+				id: irrYAxis
+				Layout.preferredWidth: 44
+				Layout.fillHeight: true
+
+				Label {
+					anchors.top: parent.top
+					anchors.topMargin: 2
+					anchors.right: parent.right
+					anchors.rightMargin: 4
+					horizontalAlignment: Text.AlignRight
+					text: "W/m²"
+					color: "#85858c"
+					font.pixelSize: 10
+					font.italic: true
+				}
+				Repeater {
+					model: 5
+					delegate: Label {
+						property real frac: 1 - (index / 4)
+						anchors.right: parent.right
+						anchors.rightMargin: 4
+						y: irrRow.plotTopReserve
+							+ (irrYAxis.height - irrRow.plotBottomReserve - irrRow.plotTopReserve)
+								* (1 - frac)
+							- (height / 2)
+						text: Math.round(irrRow.niceMax * frac)
+						color: "#85858c"
+						font.pixelSize: 10
+					}
+				}
+			}
+
+			// Plot area: grid + min-max bars + avg ticks + hour labels.
+			Item {
+				id: irrChart
+				Layout.fillWidth: true
+				Layout.fillHeight: true
+
+				Repeater {
+					model: 5
+					delegate: Rectangle {
+						property real frac: 1 - (index / 4)
+						anchors.left: parent.left
+						anchors.right: parent.right
+						y: irrRow.plotTopReserve
+							+ (irrChart.height - irrRow.plotBottomReserve - irrRow.plotTopReserve)
+								* (1 - frac)
+						height: 1
+						color: (frac === 0) ? "#4a4a52" : "#34343a"
+					}
+				}
+
+				Row {
+					id: irrBars
+					anchors.left: parent.left
+					anchors.right: parent.right
+					anchors.top: parent.top
+					anchors.topMargin: irrRow.plotTopReserve
+					anchors.bottom: parent.bottom
+					anchors.bottomMargin: irrRow.plotBottomReserve
+					spacing: 0
+
+					Repeater {
+						model: 24
+						delegate: Item {
+							id: irrCell
+							width: irrBars.width / 24
+							height: irrBars.height
+							property var b: (root.irradByHour.length > index) ? root.irradByHour[index] : null
+
+							// Min–max range bar (translucent).
+							Rectangle {
+								visible: irrCell.b !== null && irrRow.niceMax > 0
+								anchors.horizontalCenter: parent.horizontalCenter
+								anchors.bottom: parent.bottom
+								width: parent.width * 0.34
+								radius: 2
+								color: "#3d8bf0"
+								opacity: 0.40
+								anchors.bottomMargin: irrCell.b
+									? (irrCell.b.min / irrRow.niceMax) * irrCell.height : 0
+								height: {
+									if (!irrCell.b || irrRow.niceMax <= 0) return 0
+									var hh = ((irrCell.b.max - irrCell.b.min) / irrRow.niceMax)
+										* irrCell.height
+									return Math.max(hh, 2)
+								}
+							}
+
+							// Average marker (gold horizontal tick).
+							Rectangle {
+								visible: irrCell.b !== null && irrRow.niceMax > 0
+								anchors.horizontalCenter: parent.horizontalCenter
+								width: parent.width * 0.60
+								height: 2
+								radius: 1
+								color: "#ffd24a"
+								y: (irrCell.b && irrRow.niceMax > 0)
+									? irrCell.height - (irrCell.b.avg / irrRow.niceMax) * irrCell.height - 1
+									: 0
+							}
+						}
+					}
+				}
+
+				// Hour axis labels (every 3 hours).
+				Row {
+					anchors.bottom: parent.bottom
+					anchors.left: parent.left
+					anchors.right: parent.right
+					spacing: 0
+					Repeater {
+						model: 24
+						delegate: Item {
+							width: irrBars.width / 24
+							height: irrRow.plotBottomReserve - 2
+							Label {
+								visible: index % 3 === 0
+								anchors.horizontalCenter: parent.horizontalCenter
+								anchors.bottom: parent.bottom
+								text: (index < 10 ? "0" : "") + index + "h"
+								color: "#85858c"
+								font.pixelSize: 10
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// ----- Irradiance legend / day stats --------------------------------
+		RowLayout {
+			visible: root.viewMode === "irradiance"
+			Layout.fillWidth: true
+			spacing: 24
+
+			ColumnLayout {
+				Layout.fillWidth: true
+				spacing: 2
+				Label {
+					//% "Peak"
+					text: qsTrId("vrmsolarforecast_label_peak")
+					color: "#85858c"; font.pixelSize: 12
+				}
+				RowLayout {
+					spacing: 8
+					Rectangle {
+						Layout.preferredWidth: 12
+						Layout.preferredHeight: 12
+						color: "#3d8bf0"
+						opacity: 0.6
+						radius: 2
+					}
+					Label {
+						text: root._fmtIrr(root._irrDayMax())
+						color: "#ffffff"
+						font.pixelSize: 18
+						font.bold: true
+					}
+				}
+			}
+
+			ColumnLayout {
+				Layout.fillWidth: true
+				spacing: 2
+				Label {
+					//% "Average"
+					text: qsTrId("vrmsolarforecast_label_average")
+					color: "#85858c"; font.pixelSize: 12
+				}
+				RowLayout {
+					spacing: 8
+					Rectangle {
+						Layout.preferredWidth: 12
+						Layout.preferredHeight: 12
+						color: "#ffd24a"
+						radius: 2
+					}
+					Label {
+						text: root._fmtIrr(root._irrDayAvg())
+						color: "#ffffff"
+						font.pixelSize: 18
+						font.bold: true
+					}
+				}
+			}
+		}
+
 		// ----- Totals -------------------------------------------------------
 		RowLayout {
+			visible: root.viewMode === "energy"
 			Layout.fillWidth: true
 			spacing: 24
 

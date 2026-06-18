@@ -38,6 +38,26 @@
         <source>Produced (actual)</source>
         <translation>Produced (actual)</translation>
     </message>
+    <message id="vrmsolarforecast_view_energy">
+        <location filename="ForecastPanel.qml"/>
+        <source>Energy</source>
+        <translation>Energy</translation>
+    </message>
+    <message id="vrmsolarforecast_view_irradiance">
+        <location filename="ForecastPanel.qml"/>
+        <source>Irradiance</source>
+        <translation>Irradiance</translation>
+    </message>
+    <message id="vrmsolarforecast_label_peak">
+        <location filename="ForecastPanel.qml"/>
+        <source>Peak</source>
+        <translation>Peak</translation>
+    </message>
+    <message id="vrmsolarforecast_label_average">
+        <location filename="ForecastPanel.qml"/>
+        <source>Average</source>
+        <translation>Average</translation>
+    </message>
     <message id="vrmsolarforecast_error_credentials_missing">
         <location filename="ForecastPanel.qml"/>
         <source>VRM token or installation ID missing</source>
