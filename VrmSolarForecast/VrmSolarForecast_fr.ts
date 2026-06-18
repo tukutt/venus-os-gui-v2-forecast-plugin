@@ -38,25 +38,10 @@
         <source>Produced (actual)</source>
         <translation>Produit (réel)</translation>
     </message>
-    <message id="vrmsolarforecast_view_energy">
-        <location filename="ForecastPanel.qml"/>
-        <source>Energy</source>
-        <translation>Énergie</translation>
-    </message>
     <message id="vrmsolarforecast_view_irradiance">
         <location filename="ForecastPanel.qml"/>
         <source>Irradiance</source>
         <translation>Irradiance</translation>
-    </message>
-    <message id="vrmsolarforecast_label_peak">
-        <location filename="ForecastPanel.qml"/>
-        <source>Peak</source>
-        <translation>Pic</translation>
-    </message>
-    <message id="vrmsolarforecast_label_average">
-        <location filename="ForecastPanel.qml"/>
-        <source>Average</source>
-        <translation>Moyenne</translation>
     </message>
     <message id="vrmsolarforecast_error_credentials_missing">
         <location filename="ForecastPanel.qml"/>
