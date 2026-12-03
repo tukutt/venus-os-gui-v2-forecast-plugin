@@ -25,26 +25,27 @@ Yesterday — actual hourly production:
 
 ## Where the page appears
 
-By default the page is registered under:
+- **Main navigation bar** — a sun icon, inserted before *Notifications* by
+  default (`NAVIGATION_LOCATION` in `.env`). Needs gui-v2 **v1.4.6** or newer;
+  an older GUI simply ignores this entry.
+- **Settings → Integrations → UI Plugins → VrmSolarForecast** (always).
+- Optionally **Settings → Devices → \<your PV inverter\> → Solar Forecast**
+  (see [PV inverter device-list entry](#pv-inverter-device-list-entry)).
 
-- **Settings → Integrations → VrmSolarForecast**
-
-Optionally (see [PV inverter device-list entry](#pv-inverter-device-list-entry) below),
-the same page can also be reached from:
-
-- **Settings → Devices → \<your PV inverter\> → Solar Forecast**
-
-> ⚠️ **Limitation of the current plugin framework**: GUI-v2 plugins can only
-> register `--settings` and `--devicelist` entrypoints today. The other types
-> (`--card`, `--navigation`, `--quickaccess`) are marked **TODO** in the
-> upstream compiler, so the page **cannot** be opened by clicking the PV tile
-> on the Overview yet. The best you get is "open it from the device list",
-> which is what the optional config below enables.
+The plugin is written against the stable `Victron.GuiPlugins` API
+(`PluginPage`, `PluginLabel`, `PluginPalette`): it never imports
+`Victron.VenusOS`, so recent GUIs accept it, and its colours follow light/dark
+mode and custom branding. It also adapts to the portrait layout (Remote
+Console on a phone).
 
 ## Requirements
 
-- Venus OS **Large** image (provides Python 3 + `rcc`, needed by the plugin
-  compiler), **v3.80~25 or newer**. Tested target: 3.80 beta 25.
+- Venus OS with gui-v2 **v1.4.1 or newer** (first version with the
+  `Victron.GuiPlugins` API), **v1.4.6 or newer** for the navigation-bar entry.
+- The plugin compiler: either on the GX (`/opt/victronenergy/gui-v2/gui-v2-plugin-compiler.py`;
+  since Venus OS v3.90-beta15 install it with
+  `opkg update && opkg install gui-v2-plugin-compiler`), or locally — see
+  `LOCAL_PLUGIN_COMPILER` below.
 - Root SSH access to the Cerbo GX.
 
 ## Repo layout
@@ -54,12 +55,15 @@ the same page can also be reached from:
 ├── .env.example                              # deploy config template (copy to .env)
 ├── images/                                   # screenshots used in this README
 ├── VrmSolarForecast/                         # plugin sources (flat — compiler is non-recursive)
-│   ├── VrmSolarForecast_PageSettings.qml     # entry point
+│   ├── VrmSolarForecast_Page.qml             # navigation + settings page (PluginPage)
+│   ├── VrmSolarForecast_DevicePage.qml       # optional device sub-page (PluginDevicePage)
 │   ├── ForecastPanel.qml                     # main UI (tabs + chart + totals)
+│   ├── icon_solar_forecast.svg               # navigation-bar icon (single colour)
 │   ├── VrmSolarForecast_en.ts                # English translation catalog
 │   └── VrmSolarForecast_fr.ts                # French translation catalog
 └── scripts/
-    ├── deploy.sh                             # scp + compile + symlink + restart GUI
+    ├── deploy.sh                             # compile + scp + symlink + restart GUI
+    ├── fetch-compiler.sh                     # download gui-v2 tools/ for local compilation
     └── undeploy.sh                           # remove symlink (optionally purge)
 ```
 
@@ -82,6 +86,9 @@ Optional:
 
 | Key | Effect |
 |---|---|
+| `NAVIGATION_LOCATION` | Position in the navigation bar (`BeforeNotifications` by default), or `none` to skip it. |
+| `LOCAL_PLUGIN_COMPILER` | Path to a local `gui-v2-plugin-compiler.py` — run `./scripts/fetch-compiler.sh [gui-v2 tag]` to download it into `tools/gui-v2/` (gitignored). Needs Qt 6 `rcc`/`lupdate`/`lrelease` (Arch: `qt6-tools`). Empty → compile on the GX. |
+| `QT6_TOOLS_PATH` | Directories of the Qt 6 tools, prepended to `PATH` for the local compiler. Default `/usr/lib/qt6/bin:/usr/lib/qt6` (Arch). |
 | `PV_INVERTER_PRODUCT_ID` | If set, the page also shows up under Settings → Devices → \<inverter\>. See next section. |
 | `CERBO_SSH_OPTS` | Extra `ssh`/`scp` flags (custom port, identity, …) |
 
@@ -117,7 +124,7 @@ printf '0x%X\n' 41282      # → 0xA142
 PV_INVERTER_PRODUCT_ID=0xA142
 ```
 
-Leave it empty to skip the device-list registration (only Settings → Integrations).
+Leave it empty to skip the device-list registration.
 
 ## Deploy
 
@@ -125,8 +132,8 @@ Leave it empty to skip the device-list registration (only Settings → Integrati
 ./scripts/deploy.sh
 ```
 
-Then open the Cerbo GUI → **Settings → Integrations → VrmSolarForecast**,
-or **Settings → Devices → \<your inverter\>** if you set the optional product id.
+Then tap the sun icon in the navigation bar, or open
+**Settings → Integrations → UI Plugins → VrmSolarForecast**.
 
 Useful flags:
 
@@ -145,22 +152,23 @@ hard refresh (Ctrl+Shift+R) — the browser caches the plugin chunks aggressivel
 
 ## How it works under the hood
 
-The deploy script mirrors the workflow described in the
-[official plugin guide](https://github.com/victronenergy/gui-v2/wiki/How-to-create-GUIv2-UI-Plugins):
+The deploy script follows the
+[official plugin guide](https://github.com/victronenergy/gui-v2/blob/main/.github/gui-plugins.md):
 
-1. Stage all `.qml` and `.ts` files into a temp folder, substitute
+1. Stage all `.qml`, `.ts` and `.svg` files into a temp folder, substitute
    `@VRM_TOKEN@` / `@VRM_INSTALLATION_ID@` from `.env` (secrets never land in
    the repo).
-2. `scp` everything to `/data/apps/available/$PLUGIN_NAME/` on the device.
-3. Run `gui-v2-plugin-compiler.py --settings … [--devicelist …]` on the Cerbo
-   to build a JSON manifest containing a base64-encoded `.rcc` bundle
-   (translations compiled in via `lrelease`).
-4. Move the manifest into `gui-v2/` (where GUI-v2 looks for it).
-5. Symlink `available → enabled` to activate.
-6. Restart `start-gui` so the new manifest is picked up.
+2. Run `gui-v2-plugin-compiler.py --settings … --navigation … [--devicelist …]`
+   — on the GX after `scp`-ing the sources to `/data/apps/available/$PLUGIN_NAME/`,
+   or locally when `LOCAL_PLUGIN_COMPILER` is set — to build a JSON manifest
+   containing a base64-encoded `.rcc` bundle (translations compiled in via
+   `lrelease`).
+3. Put the manifest in `/data/apps/available/$PLUGIN_NAME/gui-v2/`.
+4. Symlink `available → enabled` to activate.
+5. Restart `start-gui` so the new manifest is picked up.
 
-The compiler is **non-recursive**, so every QML / TS file used by the plugin
-must sit directly under `VrmSolarForecast/` — no subfolders.
+The compiler is **non-recursive**, so every QML / TS / SVG file used by the
+plugin must sit directly under `VrmSolarForecast/` — no subfolders.
 
 ### VRM API endpoints used
 
@@ -196,8 +204,8 @@ its right-hand axis stay hidden, and the forecast/production view is unaffected.
 - [x] V2 — 7-day tabbed view, hourly bar chart, today's actuals overlay.
 - [x] V3 — Yesterday tab with real production, FR/EN translations,
        optional PV-inverter device-list entry.
-- [ ] V4 — open from the Overview / PV tile (blocked: needs upstream `--card`
-       or `--navigation` entrypoint implementation in `gui-v2-plugin-compiler.py`).
+- [x] V4 — port to the `Victron.GuiPlugins` API and add a main
+       navigation-bar entry (gui-v2 v1.4.6 `--navigation`).
 
 ## Credits
 

@@ -11,17 +11,33 @@
 **       - forecast bar (green, translucent, wide)
 **       - actual bar  (amber, opaque, narrow, overlaid) — today only
 **   - totals: forecast for the day, plus actual cumulative for today
+**
+** Plugin API: only Victron.GuiPlugins + Qt modules (no Victron.VenusOS).
+** Text is drawn with PluginLabel and every colour comes from PluginPalette,
+** so the panel follows light/dark mode and custom branding.
 */
 
 import QtQuick
 import QtQuick.Layouts
-import Victron.VenusOS
+import Victron.GuiPlugins
 
 Rectangle {
 	id: root
 
-	property string vrmToken: ""
-	property string vrmInstallationId: ""
+	// Replaced at deploy time by sed in scripts/deploy.sh from .env values.
+	// The literal "@VRM_..._@" markers should never reach the device.
+	property string vrmToken: "@VRM_TOKEN@"
+	property string vrmInstallationId: "@VRM_INSTALLATION_ID@"
+
+	// Portrait layout (Remote Console on a phone): smaller tabs, stacked totals.
+	readonly property bool portrait: PluginPalette.orientation === Qt.PortraitOrientation
+
+	// Series colours, taken from the palette roles so they follow the theme.
+	readonly property color colorForecast: PluginPalette.color_success
+	readonly property color colorActual: PluginPalette.color_warning
+	readonly property color colorIrradiance: PluginPalette.color_info
+	readonly property color colorGrid: Qt.alpha(PluginPalette.color_font_secondary, 0.25)
+	readonly property color colorBaseline: Qt.alpha(PluginPalette.color_font_secondary, 0.5)
 
 	// Tabs cover [dayOffsetStart, dayOffsetEnd] inclusive, where 0 = today.
 	// Yesterday is included so the user can see the previous day's actuals.
@@ -55,10 +71,8 @@ Rectangle {
 	property string lastUpdate: "—"
 	property string statusMessage: "Loading…"
 
-	color: "#1e1e22"
+	color: PluginPalette.color_background_secondary
 	radius: 8
-	border.color: "#2c2c32"
-	border.width: 1
 
 	// =========================================================================
 	// Fetching
@@ -456,48 +470,51 @@ Rectangle {
 
 	ColumnLayout {
 		anchors.fill: parent
-		anchors.margins: 16
-		spacing: 12
+		anchors.margins: root.portrait ? 10 : 16
+		spacing: root.portrait ? 8 : 12
 
 		// ----- Header --------------------------------------------------------
+		// The status bar already shows the page title, so the header only
+		// carries the last-update time.
 		RowLayout {
 			Layout.fillWidth: true
-			Label {
-				//% "Solar Forecast"
-				text: qsTrId("vrmsolarforecast_page_title")
-				color: "#ffffff"
-				font.pixelSize: 22
-				font.bold: true
-				Layout.fillWidth: true
-			}
-			Label {
+			Item { Layout.fillWidth: true }
+			PluginLabel {
 				//% "Updated"
 				text: qsTrId("vrmsolarforecast_updated_prefix") + " " + root.lastUpdate
-				color: "#85858c"
-				font.pixelSize: 12
+				color: PluginPalette.color_font_secondary
+				fontSize: PluginPalette.font_size_small
 			}
 		}
 
 		// ----- Day selector tabs --------------------------------------------
 		RowLayout {
 			Layout.fillWidth: true
-			spacing: 4
+			spacing: root.portrait ? 2 : 4
 			Repeater {
 				model: root.days
 				delegate: Rectangle {
+					readonly property bool selected: root.selectedDay === index
+
 					Layout.fillWidth: true
-					Layout.preferredHeight: 36
+					Layout.preferredHeight: root.portrait ? 32 : 36
 					radius: 6
-					color: (root.selectedDay === index) ? "#2d5a2d" : "#26262c"
-					border.color: (root.selectedDay === index) ? "#4caf50" : "#34343a"
+					color: selected
+						? Qt.tint(PluginPalette.color_background_primary, Qt.alpha(root.colorForecast, 0.35))
+						: PluginPalette.color_background_primary
+					border.color: selected ? root.colorForecast : root.colorGrid
 					border.width: 1
 
-					Label {
-						anchors.centerIn: parent
+					PluginLabel {
+						anchors.fill: parent
+						anchors.leftMargin: 2
+						anchors.rightMargin: 2
+						horizontalAlignment: Text.AlignHCenter
+						verticalAlignment: Text.AlignVCenter
+						elide: Text.ElideRight
 						text: modelData.label
-						color: "#ffffff"
-						font.pixelSize: 13
-						font.bold: root.selectedDay === index
+						color: parent.selected ? PluginPalette.color_font_primary : PluginPalette.color_font_secondary
+						fontSize: PluginPalette.font_size_small
 					}
 
 					MouseArea {
@@ -525,28 +542,28 @@ Rectangle {
 			// with the max value tick.
 			property real plotTopReserve: 26
 			property var day: root._currentDay()
+			// Axis tick text size: a bit below the caption size.
+			readonly property int tickSize: Math.round(PluginPalette.font_size_small * 0.8)
 
 			// Y axis: 5 gridline values (0, 1/4, 1/2, 3/4, max).
 			Item {
 				id: yAxis
-				Layout.preferredWidth: 44
+				Layout.preferredWidth: root.portrait ? 34 : 44
 				Layout.fillHeight: true
 
-				Label {   // unit hint at the very top, right-aligned like the ticks
+				PluginLabel {   // unit hint at the very top, right-aligned like the ticks
 					anchors.top: parent.top
 					anchors.topMargin: 2
 					anchors.right: parent.right
 					anchors.rightMargin: 4
-					horizontalAlignment: Text.AlignRight
 					text: "kWh"
-					color: "#85858c"
-					font.pixelSize: 10
-					font.italic: true
+					color: PluginPalette.color_font_secondary
+					fontSize: chartRow.tickSize
 				}
 
 				Repeater {
 					model: 5
-					delegate: Label {
+					delegate: PluginLabel {
 						property real frac: 1 - (index / 4)   // 1 → top, 0 → bottom
 						anchors.right: parent.right
 						anchors.rightMargin: 4
@@ -555,8 +572,8 @@ Rectangle {
 								* (1 - frac)
 							- (height / 2)
 						text: root._fmtScale(chartRow.niceMax * frac)
-						color: "#85858c"
-						font.pixelSize: 10
+						color: PluginPalette.color_font_secondary
+						fontSize: chartRow.tickSize
 					}
 				}
 			}
@@ -579,7 +596,7 @@ Rectangle {
 								* (1 - frac)
 						height: 1
 						// Baseline (frac=0) slightly brighter so the floor reads.
-						color: (frac === 0) ? "#4a4a52" : "#34343a"
+						color: (frac === 0) ? root.colorBaseline : root.colorGrid
 					}
 				}
 
@@ -605,7 +622,7 @@ Rectangle {
 								anchors.horizontalCenter: parent.horizontalCenter
 								width: parent.width * 0.75
 								radius: 2
-								color: "#4caf50"
+								color: root.colorForecast
 								opacity: 0.45
 								height: {
 									if (!chartRow.day || chartRow.niceMax <= 0) return 0
@@ -614,13 +631,13 @@ Rectangle {
 								}
 							}
 
-							// Actual bar (foreground, narrower, opaque) — today only
+							// Actual bar (foreground, narrower, opaque) — past days and today
 							Rectangle {
 								anchors.bottom: parent.bottom
 								anchors.horizontalCenter: parent.horizontalCenter
 								width: parent.width * 0.42
 								radius: 2
-								color: "#e0a020"
+								color: root.colorActual
 								visible: chartRow.day
 									&& chartRow.day.realByHour
 									&& chartRow.day.realByHour[index] >= 0
@@ -636,9 +653,9 @@ Rectangle {
 					}
 				}
 
-				// Irradiance overlay (secondary W/m² axis): translucent min–max
-				// band + gold average line, for the selected day. Drawn on a Canvas
-				// so the average reads as a continuous curve over the energy bars.
+				// Irradiance overlay (secondary W/m² axis): min–max whiskers +
+				// average line, for the selected day. Drawn on a Canvas so the
+				// average reads as a continuous curve over the energy bars.
 				Canvas {
 					id: irrCanvas
 					anchors.left: parent.left
@@ -653,6 +670,10 @@ Rectangle {
 						function onDayChanged() { irrCanvas.requestPaint() }
 						function onIrrNiceMaxChanged() { irrCanvas.requestPaint() }
 					}
+					Connections {
+						target: root
+						function onColorIrradianceChanged() { irrCanvas.requestPaint() }
+					}
 					onWidthChanged: requestPaint()
 					onHeightChanged: requestPaint()
 
@@ -666,13 +687,15 @@ Rectangle {
 						var ih = day.irradByHour
 						var n = 24
 						var colW = width / n
+						// Canvas wants a CSS colour string, not a QML color.
+						var irrColor = root.colorIrradiance.toString()
 						function xc(h) { return (h + 0.5) * colW }
 						function yv(v) { return height - (v / nm) * height }
 
 						// Min–max whisker: a vertical line from min to max with small
-						// horizontal caps, in a bright contrasting colour so it reads
-						// over the energy bars.
-						ctx.strokeStyle = "#4db8ff"
+						// horizontal caps, in a contrasting colour so it reads over
+						// the energy bars.
+						ctx.strokeStyle = irrColor
 						ctx.lineWidth = 2
 						ctx.lineCap = "butt"
 						var cap = Math.min(colW * 0.22, 6)   // half-width of the caps
@@ -691,8 +714,6 @@ Rectangle {
 						}
 
 						// Average line (break on hours without data).
-						ctx.strokeStyle = "#4db8ff"
-						ctx.lineWidth = 2
 						ctx.lineJoin = "round"
 						ctx.beginPath()
 						var started = false
@@ -706,7 +727,7 @@ Rectangle {
 						ctx.stroke()
 
 						// Average dots.
-						ctx.fillStyle = "#4db8ff"
+						ctx.fillStyle = irrColor
 						for (h = 0; h < n; ++h) {
 							var b3 = ih[h]
 							if (!b3) continue
@@ -717,7 +738,7 @@ Rectangle {
 					}
 				}
 
-				// Hour axis labels (every 3 hours to stay readable).
+				// Hour axis labels (every 3 hours, every 6 in portrait).
 				Row {
 					anchors.bottom: parent.bottom
 					anchors.left: parent.left
@@ -728,41 +749,40 @@ Rectangle {
 						delegate: Item {
 							width: bars.width / 24
 							height: chartRow.plotBottomReserve - 2
-							Label {
-								visible: index % 3 === 0
+							PluginLabel {
+								visible: index % (root.portrait ? 6 : 3) === 0
 								anchors.horizontalCenter: parent.horizontalCenter
 								anchors.bottom: parent.bottom
 								text: (index < 10 ? "0" : "") + index + "h"
-								color: "#85858c"
-								font.pixelSize: 10
+								color: PluginPalette.color_font_secondary
+								fontSize: chartRow.tickSize
 							}
 						}
 					}
 				}
 			}
-			// Secondary Y axis (right): irradiance in W/m², gold to match the
-			// average line. Hidden until there is irradiance data.
+			// Secondary Y axis (right): irradiance in W/m², same colour as the
+			// overlay. Hidden until there is irradiance data.
 			Item {
 				id: yAxisRight
-				Layout.preferredWidth: 44
+				Layout.preferredWidth: root.portrait ? 34 : 44
 				Layout.fillHeight: true
 				// Only show the secondary axis when the selected day actually has an
 				// irradiance overlay (e.g. no SolarSense → never shown).
 				visible: root._currentIrrPeak() !== null
 
-				Label {
+				PluginLabel {
 					anchors.top: parent.top
 					anchors.topMargin: 2
 					anchors.left: parent.left
 					anchors.leftMargin: 4
 					text: "W/m²"
-					color: "#4db8ff"
-					font.pixelSize: 10
-					font.italic: true
+					color: root.colorIrradiance
+					fontSize: chartRow.tickSize
 				}
 				Repeater {
 					model: 5
-					delegate: Label {
+					delegate: PluginLabel {
 						property real frac: 1 - (index / 4)
 						anchors.left: parent.left
 						anchors.leftMargin: 4
@@ -771,113 +791,93 @@ Rectangle {
 								* (1 - frac)
 							- (height / 2)
 						text: Math.round(chartRow.irrNiceMax * frac)
-						color: "#4db8ff"
-						font.pixelSize: 10
+						color: root.colorIrradiance
+						fontSize: chartRow.tickSize
 					}
 				}
 			}
 		}
 
 		// ----- Totals -------------------------------------------------------
-		RowLayout {
+		// One row in landscape, one block per line in portrait.
+		GridLayout {
 			Layout.fillWidth: true
-			spacing: 24
+			columns: root.portrait ? 1 : 3
+			columnSpacing: 24
+			rowSpacing: 6
 
-			ColumnLayout {
-				Layout.fillWidth: true
-				spacing: 2
+			TotalBlock {
 				// No forecast on past days.
 				visible: root._currentDay() && !root._currentDay().isPast
-				Label {
-					//% "Forecast"
-					text: qsTrId("vrmsolarforecast_label_forecast")
-					color: "#85858c"; font.pixelSize: 12
-				}
-				RowLayout {
-					spacing: 8
-					Rectangle {
-						Layout.preferredWidth: 12
-						Layout.preferredHeight: 12
-						color: "#4caf50"
-						opacity: 0.6
-						radius: 2
-					}
-					Label {
-						text: root._currentDay()
-							? root._formatKwh(root._currentDay().totalForecastWh)
-							: "—"
-						color: "#ffffff"
-						font.pixelSize: 18
-						font.bold: true
-					}
-				}
+				//% "Forecast"
+				label: qsTrId("vrmsolarforecast_label_forecast")
+				swatchColor: Qt.alpha(root.colorForecast, 0.6)
+				value: root._currentDay() ? root._formatKwh(root._currentDay().totalForecastWh) : "—"
 			}
 
-			ColumnLayout {
-				Layout.fillWidth: true
-				spacing: 2
+			TotalBlock {
 				// Actuals are shown for past days AND today (anything with data).
 				visible: root._currentDay() && root._currentDay().realByHour !== null
-				Label {
-					//% "Produced (actual)"
-					text: qsTrId("vrmsolarforecast_label_actual")
-					color: "#85858c"; font.pixelSize: 12
-				}
-				RowLayout {
-					spacing: 8
-					Rectangle {
-						Layout.preferredWidth: 12
-						Layout.preferredHeight: 12
-						color: "#e0a020"
-						radius: 2
-					}
-					Label {
-						text: root._currentDay()
-							? root._formatKwh(root._currentDay().totalRealWh)
-							: "—"
-						color: "#ffffff"
-						font.pixelSize: 18
-						font.bold: true
-					}
-				}
+				//% "Produced (actual)"
+				label: qsTrId("vrmsolarforecast_label_actual")
+				swatchColor: root.colorActual
+				value: root._currentDay() ? root._formatKwh(root._currentDay().totalRealWh) : "—"
 			}
 
-			ColumnLayout {
-				Layout.fillWidth: true
-				spacing: 2
+			TotalBlock {
 				// Irradiance overlay legend — peak W/m² for the selected day.
 				visible: root._currentIrrPeak() !== null
-				Label {
-					//% "Irradiance"
-					text: qsTrId("vrmsolarforecast_view_irradiance")
-					color: "#85858c"; font.pixelSize: 12
-				}
-				RowLayout {
-					spacing: 8
-					Rectangle {
-						Layout.preferredWidth: 12
-						Layout.preferredHeight: 12
-						color: "#4db8ff"
-						radius: 2
-					}
-					Label {
-						text: root._fmtIrr(root._currentIrrPeak())
-						color: "#ffffff"
-						font.pixelSize: 18
-						font.bold: true
-					}
-				}
+				//% "Irradiance"
+				label: qsTrId("vrmsolarforecast_view_irradiance")
+				swatchColor: root.colorIrradiance
+				value: root._fmtIrr(root._currentIrrPeak())
 			}
 		}
 
 		// ----- Status / debug line -----------------------------------------
-		Label {
+		PluginLabel {
 			Layout.fillWidth: true
 			text: root.statusMessage
-			color: "#85858c"
-			font.pixelSize: 11
+			color: PluginPalette.color_font_secondary
+			fontSize: PluginPalette.font_size_small
 			elide: Text.ElideRight
 			visible: text.length > 0 && text !== "Loading…"
+		}
+	}
+
+	// A legend entry under the chart: caption, colour swatch and value.
+	// In portrait the caption and value share one line to save height.
+	component TotalBlock: GridLayout {
+		id: block
+
+		property string label
+		property color swatchColor
+		property string value
+		// Inline components can't see the outer `root` id: read the palette directly.
+		readonly property bool portrait: PluginPalette.orientation === Qt.PortraitOrientation
+
+		Layout.fillWidth: true
+		columns: block.portrait ? 3 : 2
+		columnSpacing: 8
+		rowSpacing: 2
+
+		PluginLabel {
+			Layout.columnSpan: block.portrait ? 1 : 2
+			Layout.fillWidth: block.portrait
+			text: block.label
+			color: PluginPalette.color_font_secondary
+			fontSize: PluginPalette.font_size_small
+		}
+		Rectangle {
+			Layout.preferredWidth: 12
+			Layout.preferredHeight: 12
+			Layout.alignment: Qt.AlignVCenter
+			color: block.swatchColor
+			radius: 2
+		}
+		PluginLabel {
+			text: block.value
+			fontSize: block.portrait ? PluginPalette.font_size_medium : PluginPalette.font_size_large
 		}
 	}
 }

@@ -4,7 +4,7 @@
 <context>
     <name></name>
     <message id="vrmsolarforecast_page_title">
-        <location filename="VrmSolarForecast_PageSettings.qml"/>
+        <location filename="VrmSolarForecast_Page.qml"/>
         <source>Solar Forecast</source>
         <translation>Solar Forecast</translation>
     </message>
