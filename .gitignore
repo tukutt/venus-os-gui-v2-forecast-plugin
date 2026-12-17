@@ -8,6 +8,15 @@ VrmSolarForecast/*.json
 VrmSolarForecast/*.rcc
 VrmSolarForecast/*.qrc
 VrmSolarForecast/*.qm
+EnergyDashboard/gui-v2/
+EnergyDashboard/*.json
+EnergyDashboard/*.rcc
+EnergyDashboard/*.qrc
+EnergyDashboard/*.qm
+__pycache__/
+
+# VRM credentials of the data service (written on the GX by deploy.sh).
+service/dbus-vrm-forecast/config.json
 
 # Editor / OS noise
 .idea/

@@ -48,6 +48,11 @@
         <source>VRM token or installation ID missing</source>
         <translation>VRM token or installation ID missing</translation>
     </message>
+    <message id="vrmsolarforecast_error_service_missing">
+        <location filename="ForecastPanel.qml"/>
+        <source>Forecast service not running on the GX device</source>
+        <translation>Forecast service not running on the GX device</translation>
+    </message>
     <message id="vrmsolarforecast_day_short_sun">
         <location filename="ForecastPanel.qml"/>
         <source>Sun</source>

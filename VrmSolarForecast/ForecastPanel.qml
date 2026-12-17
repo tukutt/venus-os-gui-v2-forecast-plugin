@@ -1,9 +1,10 @@
 /*
 ** ForecastPanel — 7-day solar forecast viewer with today's actuals overlay.
 **
-** Two HTTP calls to vrmapi.victronenergy.com:
-**   * /stats?type=forecast&interval=hours        — full 7 days (refresh 30 min)
-**   * /stats?type=kwh&interval=hours             — today's actuals  (refresh 5 min)
+** Data comes from the dbus-vrm-forecast service running on the GX (see service/),
+** which calls the VRM API and publishes com.victronenergy.solarforecast. The
+** plugin must not call VRM itself: in a browser, CORS blocks every page that is
+** not served by vrm.victronenergy.com, such as http://venus.local.
 **
 ** UI:
 **   - tabs for J..J+(dayCount-1)
@@ -24,11 +25,6 @@ import Victron.GuiPlugins
 Rectangle {
 	id: root
 
-	// Replaced at deploy time by sed in scripts/deploy.sh from .env values.
-	// The literal "@VRM_..._@" markers should never reach the device.
-	property string vrmToken: "@VRM_TOKEN@"
-	property string vrmInstallationId: "@VRM_INSTALLATION_ID@"
-
 	// Portrait layout (Remote Console on a phone): smaller tabs, stacked totals.
 	readonly property bool portrait: PluginPalette.orientation === Qt.PortraitOrientation
 
@@ -48,160 +44,72 @@ Rectangle {
 	readonly property int todayIndex: -dayOffsetStart
 
 	// Raw VRM series ([ts_ms, Wh] pairs).
-	property var forecastSeries: []
-	property var actualSeries: []
+	readonly property var forecastSeries: _parseSeries(forecastItem.value)
+	readonly property var actualSeries: _parseSeries(actualItem.value)
 
 	// --- Irradiance (SolarSense / Meteorological sensor) --------------------
 	// Solar irradiance (W/m²) from the SolarSense 750, overlaid on the energy
 	// chart of the selected day as a min–max band + average line on a secondary
 	// (right-hand) axis. Available for past days and today; future days have none.
-	// VE.Bus instance of the meteorological sensor on this install. The token
-	// and installation id are deploy-specific anyway, so hardcoding the
-	// instance here is consistent; bump it if VRM ever renumbers the sensor.
-	readonly property int meteoInstance: 40
-	// Raw irradiance series ([ts_SECONDS, W/m²] pairs — note: seconds, unlike
-	// the forecast/kwh stats above which are in milliseconds).
-	property var irradianceSeries: []
+	// 15-minute slots: [ts_ms, min, max, sum, n].
+	readonly property var irradianceSeries: _parseSeries(irradianceItem.value)
 
 	// Computed per-day buckets, rebuilt when raw series change.
 	property var days: []
 	// Default tab = today, not yesterday.
 	property int selectedDay: todayIndex
 
-	property string lastUpdate: "—"
-	property string statusMessage: "Loading…"
+	readonly property string lastUpdate: lastUpdateItem.valid
+		? Qt.formatDateTime(new Date(lastUpdateItem.value * 1000), "HH:mm:ss") : "—"
+	readonly property string statusMessage: {
+		if (!statusItem.valid) {
+			// The values take a moment to arrive when the page opens.
+			//% "Forecast service not running on the GX device"
+			return startupGrace.running ? "" : qsTrId("vrmsolarforecast_error_service_missing")
+		}
+		if (statusItem.value === "credentials") {
+			//% "VRM token or installation ID missing"
+			return qsTrId("vrmsolarforecast_error_credentials_missing")
+		}
+		return statusItem.value
+	}
 
 	color: PluginPalette.color_background_secondary
 	radius: 8
 
 	// =========================================================================
-	// Fetching
+	// Data (dbus-vrm-forecast service)
 	// =========================================================================
 
-	function _hasCreds() {
-		return root.vrmToken && root.vrmToken.indexOf("@VRM_") !== 0
-			&& root.vrmInstallationId && root.vrmInstallationId.indexOf("@VRM_") !== 0
+	// Read through bindings, not onValueChanged: on MQTT the value is often cached
+	// already when the page is created, and then that handler never runs.
+	PluginDataItem { id: forecastItem; serviceType: "solarforecast"; path: "/Forecast" }
+	PluginDataItem { id: actualItem; serviceType: "solarforecast"; path: "/Actual" }
+	PluginDataItem { id: irradianceItem; serviceType: "solarforecast"; path: "/Irradiance" }
+	PluginDataItem { id: lastUpdateItem; serviceType: "solarforecast"; path: "/LastUpdate" }
+	PluginDataItem { id: statusItem; serviceType: "solarforecast"; path: "/Status" }
+
+	onForecastSeriesChanged: _rebuildDays()
+	onActualSeriesChanged: _rebuildDays()
+	onIrradianceSeriesChanged: _rebuildDays()
+
+	Timer { id: startupGrace; interval: 10000; running: true }
+
+	// The value is a JSON string, or undefined while the service is away.
+	function _parseSeries(json) {
+		if (!json) return []
+		try {
+			var series = JSON.parse(json)
+			return Array.isArray(series) ? series : []
+		} catch (e) {
+			return []
+		}
 	}
 
 	function _startOfTodayEpoch() {
 		var d = new Date()
 		d.setHours(0, 0, 0, 0)
 		return Math.floor(d.getTime() / 1000)
-	}
-
-	function _vrmGet(url, onOk, onErr) {
-		var xhr = new XMLHttpRequest()
-		xhr.open("GET", url)
-		xhr.setRequestHeader("X-Authorization", "Token " + root.vrmToken)
-		xhr.onreadystatechange = function () {
-			if (xhr.readyState !== XMLHttpRequest.DONE)
-				return
-			if (xhr.status !== 200) {
-				onErr("HTTP " + xhr.status + " — " + xhr.statusText)
-				return
-			}
-			try { onOk(JSON.parse(xhr.responseText)) }
-			catch (e) { onErr("Parse: " + e) }
-		}
-		xhr.send()
-	}
-
-	function fetchForecast() {
-		if (!_hasCreds()) {
-			//% "VRM token or installation ID missing"
-			root.statusMessage = qsTrId("vrmsolarforecast_error_credentials_missing")
-			return
-		}
-		// Forecast only exists from today onward — past days are filled with
-		// actuals instead. We still query (dayOffsetEnd + 1) full days here.
-		var start = _startOfTodayEpoch()
-		var end = start + (root.dayOffsetEnd + 1) * 86400
-		var url = "https://vrmapi.victronenergy.com/v2/installations/"
-				+ root.vrmInstallationId
-				+ "/stats?type=forecast&interval=hours&start=" + start + "&end=" + end
-
-		_vrmGet(url, function (data) {
-			var rec = (data && data.records) || {}
-			root.forecastSeries = rec.solar_yield_forecast || []
-			root.lastUpdate = Qt.formatDateTime(new Date(), "HH:mm:ss")
-			_rebuildDays()
-			// Only clear our own previous forecast error — don't stomp on an
-			// error left by fetchActual, which races with this callback.
-			if (root.statusMessage.indexOf("forecast:") === 0) root.statusMessage = ""
-		}, function (err) {
-			root.statusMessage = "forecast: " + err
-		})
-	}
-
-	function fetchActual() {
-		if (!_hasCreds()) return   // fetchForecast already surfaces the issue
-		// Pull actuals from the earliest displayed day (yesterday by default)
-		// up to now, so the Yesterday tab can show a full day.
-		var start = _startOfTodayEpoch() + root.dayOffsetStart * 86400
-		var now = Math.floor(Date.now() / 1000)
-		var url = "https://vrmapi.victronenergy.com/v2/installations/"
-				+ root.vrmInstallationId
-				+ "/stats?type=kwh&interval=hours&start=" + start + "&end=" + now
-
-		_vrmGet(url, function (data) {
-			var rec = (data && data.records) || {}
-			// VRM `type=kwh` returns energy-flow short codes:
-			//   Pc = PV → Consumption,  Pb = PV → Battery,  Pg = PV → Grid (export)
-			// Solar yield per hour = Pc + Pb + Pg.
-			var series = _mergeSumByTimestamp(rec, ["Pc", "Pb", "Pg"])
-			if (series.length === 0) {
-				var keys = []
-				for (var k in rec) keys.push(k)
-				root.statusMessage = "actual: unexpected keys (" + keys.slice(0, 8).join(",") + ")"
-				root.actualSeries = []
-				_rebuildDays()
-				return
-			}
-			root.actualSeries = series
-			_rebuildDays()
-			// Clear our own previous error, but not a forecast error.
-			if (root.statusMessage.indexOf("actual") === 0) root.statusMessage = ""
-		}, function (err) {
-			root.statusMessage = "actual: " + err
-		})
-	}
-
-	function fetchIrradiance() {
-		if (!_hasCreds()) return   // fetchForecast already surfaces the issue
-		// Cover the whole displayed window (earliest day .. now) so past days
-		// (e.g. yesterday) also get their irradiance overlay.
-		var start = _startOfTodayEpoch() + root.dayOffsetStart * 86400
-		var now = Math.floor(Date.now() / 1000)
-		// widgets/Graph returns RAW logged points (1–5 min cadence) for a single
-		// attribute, from which we compute a true per-hour min/max/avg. msI =
-		// Solar Irradiance (idDataAttribute 536). attributeCodes[] is URL-encoded.
-		var url = "https://vrmapi.victronenergy.com/v2/installations/"
-				+ root.vrmInstallationId
-				+ "/widgets/Graph?attributeCodes%5B%5D=msI&instance=" + root.meteoInstance
-				+ "&start=" + start + "&end=" + now
-
-		_vrmGet(url, function (data) {
-			var rec = (data && data.records) || {}
-			var dataObj = rec.data || {}
-			// Key is the idDataAttribute (536 for msI). Fall back to the first
-			// array present in case VRM keys it differently.
-			var series = dataObj["536"]
-			if (!Array.isArray(series)) {
-				for (var k in dataObj) {
-					if (Array.isArray(dataObj[k])) { series = dataObj[k]; break }
-				}
-			}
-			root.irradianceSeries = Array.isArray(series) ? series : []
-			root.lastUpdate = Qt.formatDateTime(new Date(), "HH:mm:ss")
-			_rebuildDays()
-		}, function (err) {
-			// Irradiance is an optional overlay: if there is no SolarSense (or the
-			// meteo instance differs), VRM returns an error or empty data. Treat it
-			// as "no irradiance" — clear any stale overlay and stay silent so the
-			// status line keeps showing only forecast/actual issues.
-			root.irradianceSeries = []
-			_rebuildDays()
-		})
 	}
 
 	// Peak irradiance max across ALL displayed days — used to scale the
@@ -249,32 +157,6 @@ Rectangle {
 		var a = []
 		for (var i = 0; i < 24; ++i) a.push(fill)
 		return a
-	}
-
-	// Merge multiple [[ts_ms, value], ...] series into a single series where
-	// values at the same timestamp are summed. Used to reconstruct total PV
-	// production from the energy-flow components (Pc + Pb + Pg).
-	//
-	// VRM gotcha: `type=forecast` returns Wh per hour, while `type=kwh` returns
-	// kWh per hour. Our buckets, totals and Y axis all assume Wh, so we
-	// up-convert kWh → Wh here to keep both data sources homogeneous.
-	function _mergeSumByTimestamp(rec, keys) {
-		var byTs = {}
-		for (var k = 0; k < keys.length; ++k) {
-			var s = rec[keys[k]]
-			if (!Array.isArray(s)) continue
-			for (var i = 0; i < s.length; ++i) {
-				var pt = s[i]
-				if (!Array.isArray(pt) || pt.length < 2) continue
-				var v = pt[1]
-				if (typeof v !== "number" || isNaN(v)) continue
-				byTs[pt[0]] = (byTs[pt[0]] || 0) + v
-			}
-		}
-		var out = []
-		for (var ts in byTs) out.push([Number(ts), byTs[ts] * 1000])   // kWh → Wh
-		out.sort(function (a, b) { return a[0] - b[0] })
-		return out
 	}
 
 	function _dayShortName(weekday) {
@@ -366,8 +248,7 @@ Rectangle {
 		}
 
 		// Irradiance: per-day, per-hour min/max/avg. Accept only days that can
-		// have data (same as actuals: realByHour != null). Timestamps are in
-		// SECONDS here, so ×1000 before indexing.
+		// have data (same as actuals: realByHour != null).
 		var irrAcc = []
 		for (var b = 0; b < buckets.length; ++b) {
 			if (buckets[b].realByHour === null) { irrAcc.push(null); continue }
@@ -377,19 +258,17 @@ Rectangle {
 		}
 		for (var m = 0; m < root.irradianceSeries.length; ++m) {
 			var pt3 = root.irradianceSeries[m]
-			if (!Array.isArray(pt3) || pt3.length < 2) continue
-			var v3 = pt3[1]
-			if (typeof v3 !== "number" || isNaN(v3)) continue
-			var ts3 = pt3[0] * 1000
+			if (!Array.isArray(pt3) || pt3.length < 5) continue
+			var ts3 = pt3[0]
 			var idx3 = Math.floor((ts3 - startMs) / dayMs) - root.dayOffsetStart
 			if (idx3 < 0 || idx3 >= root.dayCount) continue
 			if (irrAcc[idx3] === null) continue
 			var h3 = new Date(ts3).getHours()
 			var a3 = irrAcc[idx3][h3]
-			if (a3.n === 0) { a3.min = v3; a3.max = v3 }
-			else { if (v3 < a3.min) a3.min = v3; if (v3 > a3.max) a3.max = v3 }
-			a3.sum += v3
-			a3.n += 1
+			if (a3.n === 0) { a3.min = pt3[1]; a3.max = pt3[2] }
+			else { a3.min = Math.min(a3.min, pt3[1]); a3.max = Math.max(a3.max, pt3[2]) }
+			a3.sum += pt3[3]
+			a3.n += pt3[4]
 		}
 		for (var bi = 0; bi < buckets.length; ++bi) {
 			if (irrAcc[bi] === null) continue
@@ -459,10 +338,9 @@ Rectangle {
 	// Lifecycle
 	// =========================================================================
 
-	Component.onCompleted: { fetchForecast(); fetchActual(); fetchIrradiance() }
-	Timer { interval: 30 * 60 * 1000; repeat: true; running: true; onTriggered: root.fetchForecast() }
-	Timer { interval:  5 * 60 * 1000; repeat: true; running: true; onTriggered: root.fetchActual() }
-	Timer { interval:  5 * 60 * 1000; repeat: true; running: true; onTriggered: root.fetchIrradiance() }
+	Component.onCompleted: _rebuildDays()
+	// Moves the tabs to the new day after midnight, even without new data.
+	Timer { interval: 5 * 60 * 1000; repeat: true; running: true; onTriggered: root._rebuildDays() }
 
 	// =========================================================================
 	// UI
@@ -841,7 +719,7 @@ Rectangle {
 			color: PluginPalette.color_font_secondary
 			fontSize: PluginPalette.font_size_small
 			elide: Text.ElideRight
-			visible: text.length > 0 && text !== "Loading…"
+			visible: text.length > 0
 		}
 	}
 
