@@ -27,6 +27,17 @@ PluginPage {
 	// Nothing here takes the key focus.
 	focusPolicy: Qt.NoFocus
 
+	// Full screen when idle, like Overview: the nav bar hides after a few seconds.
+	// PluginPage has no setting for it (gui-v2 v1.4.8), so set it on the native
+	// page that hosts this one: PluginPage < Loader < SwipeViewPage. That is not
+	// part of the plugin API; if the structure changes, the nav bar just stays.
+	// Opened from Settings, the page has another host, which is left alone.
+	Component.onCompleted: {
+		var host = parent ? parent.parent : null
+		if (host && host.fullScreenWhenIdle === false)
+			host.fullScreenWhenIdle = true
+	}
+
 	EnergyData {
 		id: energyData
 	}
