@@ -15,6 +15,10 @@ the page works the same on the GX display, in a browser on the local network
 The repo also holds a second, independent plugin: the
 [EnergyDashboard](#energydashboard-plugin).
 
+> [!IMPORTANT]
+> These plugins need a **beta version of Venus OS** (v3.90 beta). Tested on
+> **v3.90-beta19** (gui-v2 v1.4.6). See [Requirements](#requirements).
+
 ## Screenshots
 
 Today — forecast (green) + actual production (amber) bars, with the SolarSense
@@ -74,8 +78,13 @@ House consumption = AC consumption minus EV charging power.
 
 ## Requirements
 
-- Venus OS with gui-v2 **v1.4.1 or newer** (first version with the
-  `Victron.GuiPlugins` API), **v1.4.6 or newer** for the navigation-bar entry.
+- A **beta version of Venus OS**, tested on **v3.90-beta19** (gui-v2 v1.4.6).
+  To get it, on the GX: **Settings → General → Firmware → Online updates**, set
+  **Update feed** to **Beta release**, then **Check for updates**.
+- What matters is the gui-v2 version it contains: **v1.4.1 or newer** for the
+  `Victron.GuiPlugins` API, **v1.4.6 or newer** for the navigation-bar icons
+  (v3.90-beta15 has v1.4.5: the pages work, without the icons). Check yours with
+  `ssh root@<cerbo-host> 'opkg list-installed | grep gui-v2'`.
 - The plugin compiler: either on the GX (`/opt/victronenergy/gui-v2/gui-v2-plugin-compiler.py`;
   since Venus OS v3.90-beta15 install it with
   `opkg update && opkg install gui-v2-plugin-compiler`), or locally — see
